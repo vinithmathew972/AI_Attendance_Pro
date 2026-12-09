@@ -472,6 +472,18 @@ def format_time_12h(time_str: Optional[str]) -> str:
         return str(time_str)
 
 
+IST_TIMEZONE = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+
+def get_local_now() -> datetime.datetime:
+    """Returns current naive datetime in the configured business timezone (default: Asia/Kolkata / IST)."""
+    tz_name = os.getenv("APP_TIMEZONE", "Asia/Kolkata").strip()
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.datetime.now(ZoneInfo(tz_name)).replace(tzinfo=None)
+    except Exception:
+        return datetime.datetime.now(IST_TIMEZONE).replace(tzinfo=None)
+
+
 # ==========================================
 # 2. DEPARTMENT MANAGEMENT ENDPOINTS (DYNAMIC)
 # ==========================================
@@ -1882,7 +1894,7 @@ def recognize_frame(payload: RecognizeFrameRequest, db: Session = Depends(get_db
 
     matches, faces_count = face_service.match_face_in_frame(rgb_img, emp_list)
 
-    today_str = datetime.date.today().strftime("%Y-%m-%d")
+    today_str = get_local_now().strftime("%Y-%m-%d")
     enriched_matches = []
 
     for m in matches:
@@ -1948,8 +1960,8 @@ def mark_check_in(payload: CheckInRequest, db: Session = Depends(get_db)):
             )
         raise HTTPException(status_code=404, detail=f"Employee '{payload.employee_id}' not found or inactive.")
 
-    today_str = datetime.date.today().strftime("%Y-%m-%d")
-    now_dt = datetime.datetime.now()
+    now_dt = get_local_now()
+    today_str = now_dt.strftime("%Y-%m-%d")
     now_time = now_dt.strftime("%H:%M:%S")
 
     # 1. Prevent duplicate check-in today
@@ -1961,7 +1973,7 @@ def mark_check_in(payload: CheckInRequest, db: Session = Depends(get_db)):
     if existing and existing.check_in_time:
         raise HTTPException(
             status_code=400,
-            detail=f"{emp.name} ({emp.employee_id}) has already checked in today at {existing.check_in_time}."
+            detail=f"{emp.name} ({emp.employee_id}) has already checked in today at {format_time_12h(existing.check_in_time)}."
         )
 
     # 2. Calculate late arrivals based on employee shift timing
@@ -2067,8 +2079,8 @@ def mark_check_out(payload: CheckOutRequest, db: Session = Depends(get_db)):
             )
         raise HTTPException(status_code=404, detail=f"Employee '{payload.employee_id}' not found or inactive.")
 
-    today_str = datetime.date.today().strftime("%Y-%m-%d")
-    now_dt = datetime.datetime.now()
+    now_dt = get_local_now()
+    today_str = now_dt.strftime("%Y-%m-%d")
     now_time = now_dt.strftime("%H:%M:%S")
 
     existing = db.query(Attendance).filter(
@@ -2087,7 +2099,7 @@ def mark_check_out(payload: CheckOutRequest, db: Session = Depends(get_db)):
     if existing.check_out_time:
         raise HTTPException(
             status_code=400,
-            detail=f"{emp.name} ({emp.employee_id}) has already checked out today at {existing.check_out_time}."
+            detail=f"{emp.name} ({emp.employee_id}) has already checked out today at {format_time_12h(existing.check_out_time)}."
         )
 
     # 3. Calculate working hours
@@ -2145,7 +2157,7 @@ def mark_check_out(payload: CheckOutRequest, db: Session = Depends(get_db)):
 @app.get("/api/attendance/today", response_model=List[AttendanceOut], tags=["Attendance Records"])
 def get_today_attendance(db: Session = Depends(get_db)):
     """Returns all attendance logs for the current day."""
-    today_str = datetime.date.today().strftime("%Y-%m-%d")
+    today_str = get_local_now().strftime("%Y-%m-%d")
     records = db.query(Attendance).join(Employee).filter(
         Attendance.attendance_date == today_str
     ).order_by(desc(Attendance.created_at)).all()
@@ -2236,7 +2248,8 @@ def get_dashboard_stats(
     Computes comprehensive attendance and workforce analytics.
     Only authenticated CEO users can access dashboard statistics.
     """
-    today_str = datetime.date.today().strftime("%Y-%m-%d")
+    today = get_local_now().date()
+    today_str = today.strftime("%Y-%m-%d")
     active_employees = db.query(Employee).filter(
         Employee.is_active == True,
         (Employee.employment_status == "Active") | (Employee.employment_status.is_(None))
@@ -2283,7 +2296,6 @@ def get_dashboard_stats(
         })
 
     # Weekly Trend (Past 7 Days)
-    today = datetime.date.today()
     weekly_trend = []
     for i in range(6, -1, -1):
         day_date = today - datetime.timedelta(days=i)
@@ -2349,7 +2361,7 @@ def get_late_arrivals(
     current_ceo: User = Depends(get_current_ceo)
 ):
     """Fetches all late arrival records with search and filter capabilities."""
-    target_date = date or datetime.date.today().strftime("%Y-%m-%d")
+    target_date = date or get_local_now().strftime("%Y-%m-%d")
     query = db.query(Attendance).join(Employee).filter(
         Attendance.attendance_date == target_date,
         (Attendance.late_minutes > 15) | (Attendance.attendance_status.ilike("%Late%"))
@@ -2393,7 +2405,7 @@ def get_absent_employees(
     current_ceo: User = Depends(get_current_ceo)
 ):
     """Fetches all active employees who have not checked in on the specified date."""
-    target_date = date or datetime.date.today().strftime("%Y-%m-%d")
+    target_date = date or get_local_now().strftime("%Y-%m-%d")
     
     # Subquery of present employee ids
     present_ids = [row[0] for row in db.query(Attendance.employee_id).filter(Attendance.attendance_date == target_date).all()]
@@ -2442,8 +2454,8 @@ def get_currently_working(
     current_ceo: User = Depends(get_current_ceo)
 ):
     """Fetches all staff currently on active shift (checked in without checkout)."""
-    target_date = date or datetime.date.today().strftime("%Y-%m-%d")
-    now_dt = datetime.datetime.now()
+    now_dt = get_local_now()
+    target_date = date or now_dt.strftime("%Y-%m-%d")
     
     query = db.query(Attendance).join(Employee).filter(
         Attendance.attendance_date == target_date,
@@ -2539,7 +2551,7 @@ def export_attendance_csv(
         ])
 
     output.seek(0)
-    filename = f"Gateway_Attendance_Report_{datetime.date.today().strftime('%Y%m%d')}.csv"
+    filename = f"Gateway_Attendance_Report_{get_local_now().strftime('%Y%m%d')}.csv"
     return StreamingResponse(
         iter([output.getvalue()]),
         media_type="text/csv",

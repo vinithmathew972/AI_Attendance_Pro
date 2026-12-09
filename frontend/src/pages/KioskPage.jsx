@@ -123,8 +123,15 @@ export const KioskPage = ({ onNavigateToEnrollment }) => {
 
       setFeedback({
         type: 'success',
-        message: `Check-In Successful! Welcome, ${res.employee_name}. Time: ${res.check_in_time} (${res.attendance_status || res.status})`,
+        message: `Check-In Successful! Welcome, ${res.employee_name}. Time: ${formatTime12Hour(res.check_in_time)} (${res.attendance_status || res.status})`,
       });
+
+      setActiveEmployee((prev) => prev ? {
+        ...prev,
+        already_checked_in: true,
+        check_in_time: res.check_in_time,
+        today_status: res.attendance_status || res.status,
+      } : prev);
 
       // Refresh today's list
       loadKioskData();
@@ -170,8 +177,15 @@ export const KioskPage = ({ onNavigateToEnrollment }) => {
 
       setFeedback({
         type: 'success',
-        message: `Check-Out Recorded! Goodbye, ${res.employee_name}. Total hours worked: ${res.working_hours} hrs.`,
+        message: `Check-Out Recorded! Goodbye, ${res.employee_name}. Time: ${formatTime12Hour(res.check_out_time)}. Total hours worked: ${res.working_hours} hrs.`,
       });
+
+      setActiveEmployee((prev) => prev ? {
+        ...prev,
+        already_checked_out: true,
+        check_out_time: res.check_out_time,
+        today_status: res.attendance_status || res.status,
+      } : prev);
 
       loadKioskData();
 
