@@ -13,7 +13,7 @@ import {
   Flame
 } from 'lucide-react';
 import { getCurrentlyWorkingApi, getDepartmentsApi, API_BASE_URL } from '../services/api';
-import { formatTime12Hour } from '../utils/formatters';
+import { formatTime12Hour, getTodayISTDate } from '../utils/formatters';
 
 export const CurrentlyWorkingPage = () => {
   const [workingStaff, setWorkingStaff] = useState([]);
@@ -22,7 +22,7 @@ export const CurrentlyWorkingPage = () => {
   const [error, setError] = useState('');
 
   // Filters
-  const [date, setDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [date, setDate] = useState(() => getTodayISTDate());
   const [department, setDepartment] = useState('All');
   const [search, setSearch] = useState('');
 

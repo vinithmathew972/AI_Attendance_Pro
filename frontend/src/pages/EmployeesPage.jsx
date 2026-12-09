@@ -37,7 +37,7 @@ import {
   API_BASE_URL 
 } from '../services/api';
 import { DepartmentModal } from '../components/DepartmentModal';
-import { formatTime12Hour } from '../utils/formatters';
+import { formatTime12Hour, formatDateDisplay } from '../utils/formatters';
 
 export const EmployeesPage = () => {
   const [employees, setEmployees] = useState([]);
@@ -644,7 +644,7 @@ export const EmployeesPage = () => {
                               </span>
                               {emp.resignation_date && (
                                 <p className="text-[10px] text-slate-400 font-mono">
-                                  {new Date(emp.resignation_date).toLocaleDateString()}
+                                  {formatDateDisplay(emp.resignation_date)}
                                 </p>
                               )}
                             </div>
@@ -1355,11 +1355,11 @@ export const EmployeesPage = () => {
               </div>
               <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
                 <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block mb-0.5">Joining Date</span>
-                <span className="text-slate-700">{selectedEmployee.created_at ? new Date(selectedEmployee.created_at).toLocaleDateString() : 'N/A'}</span>
+                <span className="text-slate-700">{selectedEmployee.created_at ? formatDateDisplay(selectedEmployee.created_at) : 'N/A'}</span>
               </div>
               <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
                 <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block mb-0.5">Resignation Date</span>
-                <span className="text-slate-700">{selectedEmployee.resignation_date ? new Date(selectedEmployee.resignation_date).toLocaleDateString() : 'Recorded'}</span>
+                <span className="text-slate-700">{selectedEmployee.resignation_date ? formatDateDisplay(selectedEmployee.resignation_date) : 'Recorded'}</span>
               </div>
               <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
                 <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block mb-0.5">Email Address</span>

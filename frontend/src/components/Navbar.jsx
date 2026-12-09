@@ -44,11 +44,11 @@ export const Navbar = ({ currentView, setCurrentView }) => {
         <div className="hidden md:flex items-center space-x-2 px-3.5 py-1.5 rounded-full bg-[#DDF2FF]/70 border border-[#078BD0]/30 text-[#12345A] text-xs font-semibold shadow-xs">
           <Clock className="w-3.5 h-3.5 text-[#078BD0]" />
           <span className="font-mono font-bold text-[#12345A]">
-            {time.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+            {time.toLocaleTimeString('en-US', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true })}
           </span>
           <span className="text-[#078BD0] font-bold">•</span>
           <span className="text-slate-600 text-[11px] font-medium">
-            {time.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}
+            {time.toLocaleDateString('en-US', { timeZone: 'Asia/Kolkata', weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}
           </span>
         </div>
 

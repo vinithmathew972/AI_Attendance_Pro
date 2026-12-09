@@ -13,7 +13,7 @@ import {
   X
 } from 'lucide-react';
 import { getLateArrivalsApi, downloadAttendanceCsvApi, getDepartmentsApi, API_BASE_URL } from '../services/api';
-import { formatTime12Hour } from '../utils/formatters';
+import { formatTime12Hour, getTodayISTDate } from '../utils/formatters';
 
 export const LateArrivalsPage = () => {
   const [lateRecords, setLateRecords] = useState([]);
@@ -23,7 +23,7 @@ export const LateArrivalsPage = () => {
   const [error, setError] = useState('');
   
   // Filters
-  const [date, setDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [date, setDate] = useState(() => getTodayISTDate());
   const [department, setDepartment] = useState('All');
   const [search, setSearch] = useState('');
   const [previewSnapshot, setPreviewSnapshot] = useState(null);

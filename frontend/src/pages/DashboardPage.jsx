@@ -45,7 +45,7 @@ import {
   API_BASE_URL 
 } from '../services/api';
 import { useAuth } from '../context/AuthContext';
-import { formatTime12Hour } from '../utils/formatters';
+import { formatTime12Hour, formatDateTimeIST } from '../utils/formatters';
 
 export const DashboardPage = ({ onNavigate }) => {
   const { user } = useAuth();
@@ -540,7 +540,7 @@ export const DashboardPage = ({ onNavigate }) => {
             </span>
             <p className="text-sm font-extrabold text-slate-900 font-mono">
               {backupStatus?.last_backup_at
-                ? new Date(backupStatus.last_backup_at).toLocaleString()
+                ? formatDateTimeIST(backupStatus.last_backup_at)
                 : 'No backup downloaded yet'}
             </p>
             <span className="text-[10px] text-slate-500 block">

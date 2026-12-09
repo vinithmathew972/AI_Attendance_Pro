@@ -11,6 +11,7 @@ import {
   Search
 } from 'lucide-react';
 import { getAuditLogsApi } from '../services/api';
+import { formatDateTimeIST } from '../utils/formatters';
 
 export const AuditLogsPage = () => {
   const [logs, setLogs] = useState([]);
@@ -131,7 +132,7 @@ export const AuditLogsPage = () => {
                 filteredLogs.map((log) => {
                   const badge = getActionBadge(log.action);
                   const Icon = badge.icon;
-                  const dateStr = new Date(log.timestamp).toLocaleString();
+                  const dateStr = formatDateTimeIST(log.timestamp);
 
                   return (
                     <tr key={log.id} className="hover:bg-[#DDF2FF]/20 transition-colors">

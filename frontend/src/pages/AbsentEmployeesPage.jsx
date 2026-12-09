@@ -13,7 +13,7 @@ import {
   Download
 } from 'lucide-react';
 import { getAbsentEmployeesApi, getDepartmentsApi, API_BASE_URL } from '../services/api';
-import { formatTime12Hour } from '../utils/formatters';
+import { formatTime12Hour, getTodayISTDate } from '../utils/formatters';
 
 export const AbsentEmployeesPage = () => {
   const [absentEmps, setAbsentEmps] = useState([]);
@@ -22,7 +22,7 @@ export const AbsentEmployeesPage = () => {
   const [error, setError] = useState('');
 
   // Filters
-  const [date, setDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [date, setDate] = useState(() => getTodayISTDate());
   const [department, setDepartment] = useState('All');
   const [search, setSearch] = useState('');
 

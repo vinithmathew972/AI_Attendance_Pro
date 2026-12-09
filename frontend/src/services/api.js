@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { getTodayISTDate } from '../utils/formatters';
 
 export const API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL ||
@@ -227,7 +228,7 @@ export const downloadAttendanceCsvApi = async (params = {}) => {
   const url = window.URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  const dateStr = getTodayISTDate().replace(/-/g, '');
   link.setAttribute('download', `Gateway_Attendance_Report_${dateStr}.csv`);
   document.body.appendChild(link);
   link.click();
@@ -250,7 +251,7 @@ export const downloadDatabaseBackupApi = async () => {
     responseType: 'blob',
   });
 
-  let filename = `gateway_attendance_backup_${new Date().toISOString().slice(0, 10)}.db`;
+  let filename = `gateway_attendance_backup_${getTodayISTDate()}.db`;
   const disposition = res.headers['content-disposition'];
   if (disposition && disposition.includes('filename=')) {
     const match = disposition.match(/filename="?([^";]+)"?/);

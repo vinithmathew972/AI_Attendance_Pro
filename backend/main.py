@@ -484,6 +484,89 @@ def get_local_now() -> datetime.datetime:
         return datetime.datetime.now(IST_TIMEZONE).replace(tzinfo=None)
 
 
+IST_OFFSET = datetime.timedelta(hours=5, minutes=30)
+IST_OFFSET_SECONDS = int(IST_OFFSET.total_seconds())
+UTC_EVIDENCE_TOLERANCE_SECONDS = 120
+
+
+def _prev_date_str(date_str: str) -> str:
+    """Returns the YYYY-MM-DD date one day prior to date_str."""
+    try:
+        dt = datetime.datetime.strptime(date_str, "%Y-%m-%d").date() - datetime.timedelta(days=1)
+        return dt.strftime("%Y-%m-%d")
+    except ValueError:
+        return date_str
+
+
+def _parse_attendance_datetime(date_str: Optional[str], time_str: Optional[str]) -> Optional[datetime.datetime]:
+    """Parses stored YYYY-MM-DD and HH:MM[:SS] strings into a naive datetime."""
+    if not date_str or not time_str:
+        return None
+    d_clean = str(date_str).strip()
+    t_clean = str(time_str).strip()
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+        try:
+            return datetime.datetime.strptime(f"{d_clean} {t_clean}", fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def _classify_timestamp_origin(
+    date_str: Optional[str],
+    time_str: Optional[str],
+    ref_utc_dt: Optional[datetime.datetime],
+) -> tuple[str, Optional[datetime.datetime]]:
+    """
+    Classifies a stored naive attendance timestamp using a UTC reference timestamp
+    as supporting evidence only:
+      - 'ist': already ~+05:30 ahead of ref_utc_dt (preserve without shifting)
+      - 'utc': matches ref_utc_dt within tolerance on the same UTC date (reliable UTC origin)
+      - 'ambiguous': anything else (preserve original value, never guess)
+    """
+    parsed_dt = _parse_attendance_datetime(date_str, time_str)
+    if parsed_dt is None or ref_utc_dt is None:
+        return "ambiguous", parsed_dt
+
+    diff_seconds = (parsed_dt - ref_utc_dt).total_seconds()
+    if abs(diff_seconds - IST_OFFSET_SECONDS) <= UTC_EVIDENCE_TOLERANCE_SECONDS:
+        return "ist", parsed_dt
+    if abs(diff_seconds) <= UTC_EVIDENCE_TOLERANCE_SECONDS and parsed_dt.date() == ref_utc_dt.date():
+        return "utc", parsed_dt
+    return "ambiguous", parsed_dt
+
+
+def resolve_display_attendance_times(record: Attendance) -> tuple[str, Optional[str], Optional[str]]:
+    """
+    Read-only display helper returning (display_date, display_check_in, display_check_out)
+    in Asia/Kolkata without mutating SQLite records or write logic.
+    Only converts legacy timestamps whose UTC origin is reliably established via
+    created_at / updated_at supporting evidence; ambiguous or IST values are preserved.
+    """
+    display_date = record.attendance_date
+    display_check_in = record.check_in_time
+    display_check_out = record.check_out_time
+
+    if record.check_in_time:
+        ci_origin, ci_dt = _classify_timestamp_origin(
+            record.attendance_date, record.check_in_time, record.created_at
+        )
+        if ci_origin == "utc" and ci_dt is not None:
+            ci_ist = ci_dt + IST_OFFSET
+            display_date = ci_ist.strftime("%Y-%m-%d")
+            display_check_in = ci_ist.strftime("%H:%M:%S")
+
+    if record.check_out_time:
+        co_origin, co_dt = _classify_timestamp_origin(
+            record.attendance_date, record.check_out_time, record.updated_at
+        )
+        if co_origin == "utc" and co_dt is not None:
+            co_ist = co_dt + IST_OFFSET
+            display_check_out = co_ist.strftime("%H:%M:%S")
+
+    return display_date, display_check_in, display_check_out
+
+
 # ==========================================
 # 2. DEPARTMENT MANAGEMENT ENDPOINTS (DYNAMIC)
 # ==========================================
@@ -1895,6 +1978,7 @@ def recognize_frame(payload: RecognizeFrameRequest, db: Session = Depends(get_db
     matches, faces_count = face_service.match_face_in_frame(rgb_img, emp_list)
 
     today_str = get_local_now().strftime("%Y-%m-%d")
+    prev_day_str = _prev_date_str(today_str)
     enriched_matches = []
 
     for m in matches:
@@ -1906,15 +1990,25 @@ def recognize_frame(payload: RecognizeFrameRequest, db: Session = Depends(get_db
         today_status = None
 
         if emp_id > 0:
-            att = db.query(Attendance).filter(
+            att_candidates = db.query(Attendance).filter(
                 Attendance.employee_id == emp_id,
-                Attendance.attendance_date == today_str
-            ).first()
+                Attendance.attendance_date.in_([prev_day_str, today_str])
+            ).order_by(desc(Attendance.attendance_date)).all()
+            att = None
+            resolved_ci = None
+            resolved_co = None
+            for cand in att_candidates:
+                res_date, res_ci, res_co = resolve_display_attendance_times(cand)
+                if res_date == today_str:
+                    att = cand
+                    resolved_ci = res_ci
+                    resolved_co = res_co
+                    break
             if att:
-                already_in = bool(att.check_in_time)
-                already_out = bool(att.check_out_time)
-                check_in_time = att.check_in_time
-                check_out_time = att.check_out_time
+                already_in = bool(resolved_ci)
+                already_out = bool(resolved_co)
+                check_in_time = resolved_ci
+                check_out_time = resolved_co
                 today_status = att.attendance_status
 
         enriched_matches.append(RecognizedFace(
@@ -2154,35 +2248,43 @@ def mark_check_out(payload: CheckOutRequest, db: Session = Depends(get_db)):
         notes=existing.notes
     )
 
+def _build_attendance_out(r: Attendance) -> AttendanceOut:
+    """Builds AttendanceOut with read-only resolved IST display date and times."""
+    resolved_date, resolved_ci, resolved_co = resolve_display_attendance_times(r)
+    return AttendanceOut(
+        id=r.id,
+        employee_id=r.employee_id,
+        employee_code=r.employee.employee_id,
+        employee_name=r.employee.name,
+        department=r.employee.department,
+        attendance_date=resolved_date,
+        date=resolved_date,
+        check_in_time=resolved_ci,
+        check_out_time=resolved_co,
+        attendance_status=r.attendance_status,
+        status=r.attendance_status,
+        late_minutes=r.late_minutes,
+        working_hours=r.working_hours,
+        confidence_score=r.confidence_score,
+        verification_method=r.verification_method,
+        snapshot_path=r.snapshot_path,
+        notes=r.notes
+    )
+
 @app.get("/api/attendance/today", response_model=List[AttendanceOut], tags=["Attendance Records"])
 def get_today_attendance(db: Session = Depends(get_db)):
-    """Returns all attendance logs for the current day."""
+    """Returns all attendance logs for the current day in Asia/Kolkata."""
     today_str = get_local_now().strftime("%Y-%m-%d")
+    prev_day_str = _prev_date_str(today_str)
     records = db.query(Attendance).join(Employee).filter(
-        Attendance.attendance_date == today_str
+        Attendance.attendance_date.in_([prev_day_str, today_str])
     ).order_by(desc(Attendance.created_at)).all()
 
     result = []
     for r in records:
-        result.append(AttendanceOut(
-            id=r.id,
-            employee_id=r.employee_id,
-            employee_code=r.employee.employee_id,
-            employee_name=r.employee.name,
-            department=r.employee.department,
-            attendance_date=r.attendance_date,
-            date=r.attendance_date,
-            check_in_time=r.check_in_time,
-            check_out_time=r.check_out_time,
-            attendance_status=r.attendance_status,
-            status=r.attendance_status,
-            late_minutes=r.late_minutes,
-            working_hours=r.working_hours,
-            confidence_score=r.confidence_score,
-            verification_method=r.verification_method,
-            snapshot_path=r.snapshot_path,
-            notes=r.notes
-        ))
+        out = _build_attendance_out(r)
+        if out.attendance_date == today_str:
+            result.append(out)
     return result
 
 @app.get("/api/attendance/history", response_model=List[AttendanceOut], tags=["Attendance Records"])
@@ -2198,7 +2300,7 @@ def get_attendance_history(
     query = db.query(Attendance).join(Employee)
 
     if start_date:
-        query = query.filter(Attendance.attendance_date >= start_date)
+        query = query.filter(Attendance.attendance_date >= _prev_date_str(start_date))
     if end_date:
         query = query.filter(Attendance.attendance_date <= end_date)
     if department and department != "All":
@@ -2212,25 +2314,14 @@ def get_attendance_history(
 
     result = []
     for r in records:
-        result.append(AttendanceOut(
-            id=r.id,
-            employee_id=r.employee_id,
-            employee_code=r.employee.employee_id,
-            employee_name=r.employee.name,
-            department=r.employee.department,
-            attendance_date=r.attendance_date,
-            date=r.attendance_date,
-            check_in_time=r.check_in_time,
-            check_out_time=r.check_out_time,
-            attendance_status=r.attendance_status,
-            status=r.attendance_status,
-            late_minutes=r.late_minutes,
-            working_hours=r.working_hours,
-            confidence_score=r.confidence_score,
-            verification_method=r.verification_method,
-            snapshot_path=r.snapshot_path,
-            notes=r.notes
-        ))
+        out = _build_attendance_out(r)
+        if start_date and out.attendance_date < start_date:
+            continue
+        if end_date and out.attendance_date > end_date:
+            continue
+        result.append(out)
+
+    result.sort(key=lambda x: (x.attendance_date, x.check_in_time or ""), reverse=True)
     return result
 
 
@@ -2250,6 +2341,7 @@ def get_dashboard_stats(
     """
     today = get_local_now().date()
     today_str = today.strftime("%Y-%m-%d")
+    prev_today_str = _prev_date_str(today_str)
     active_employees = db.query(Employee).filter(
         Employee.is_active == True,
         (Employee.employment_status == "Active") | (Employee.employment_status.is_(None))
@@ -2260,16 +2352,27 @@ def get_dashboard_stats(
     total_permanent_records = db.query(Employee).count()
     total_employees = active_employees
 
-    today_attendances = db.query(Attendance).join(Employee).filter(
+    candidate_today_records = db.query(Attendance).join(Employee).filter(
         Employee.is_active == True,
-        (Employee.employment_status == "Active") | (Employee.employment_status.is_(None)),
-        Attendance.attendance_date == today_str
+        Attendance.attendance_date.in_([prev_today_str, today_str])
     ).all()
+
+    resolved_today_all = []
+    for a in candidate_today_records:
+        res_date, res_ci, res_co = resolve_display_attendance_times(a)
+        if res_date == today_str:
+            resolved_today_all.append((a, res_ci, res_co))
+
+    today_attendances = [
+        (a, res_ci, res_co)
+        for (a, res_ci, res_co) in resolved_today_all
+        if a.employee.employment_status == "Active" or a.employee.employment_status is None
+    ]
     present_today = len(today_attendances)
     absent_today = max(0, total_employees - present_today)
 
-    late_today = sum(1 for a in today_attendances if (a.late_minutes > 15 or "Late" in (a.attendance_status or "")))
-    currently_working = sum(1 for a in today_attendances if a.check_in_time and not a.check_out_time)
+    late_today = sum(1 for a, _, _ in today_attendances if (a.late_minutes > 15 or "Late" in (a.attendance_status or "")))
+    currently_working = sum(1 for a, res_ci, res_co in today_attendances if res_ci and not res_co)
 
     attendance_rate = round((present_today / total_employees * 100.0), 1) if total_employees > 0 else 0.0
 
@@ -2281,11 +2384,7 @@ def get_dashboard_stats(
 
     dept_stats = []
     for dept_name, count in dept_counts:
-        present_in_dept = db.query(Attendance).join(Employee).filter(
-            Attendance.attendance_date == today_str,
-            Employee.department == dept_name,
-            Employee.is_active == True
-        ).count()
+        present_in_dept = sum(1 for a, _, _ in resolved_today_all if a.employee.department == dept_name)
         rate = round((present_in_dept / count * 100.0), 1) if count > 0 else 0.0
         dept_stats.append({
             "department": dept_name,
@@ -2296,16 +2395,24 @@ def get_dashboard_stats(
         })
 
     # Weekly Trend (Past 7 Days)
+    week_start_str = (today - datetime.timedelta(days=7)).strftime("%Y-%m-%d")
+    week_candidates = db.query(Attendance).join(Employee).filter(
+        Employee.is_active == True,
+        Attendance.attendance_date >= week_start_str,
+        Attendance.attendance_date <= today_str
+    ).all()
+    by_resolved_day: dict[str, list[Attendance]] = {}
+    for a in week_candidates:
+        res_date, _, _ = resolve_display_attendance_times(a)
+        by_resolved_day.setdefault(res_date, []).append(a)
+
     weekly_trend = []
     for i in range(6, -1, -1):
         day_date = today - datetime.timedelta(days=i)
         d_str = day_date.strftime("%Y-%m-%d")
         day_name = day_date.strftime("%a")
 
-        day_records = db.query(Attendance).join(Employee).filter(
-            Employee.is_active == True,
-            Attendance.attendance_date == d_str
-        ).all()
+        day_records = by_resolved_day.get(d_str, [])
         pres = len(day_records)
         lt = sum(1 for a in day_records if (a.late_minutes > 15 or "Late" in (a.attendance_status or "")))
         absn = max(0, total_employees - pres)
@@ -2321,6 +2428,7 @@ def get_dashboard_stats(
     recent_records = db.query(Attendance).join(Employee).order_by(desc(Attendance.updated_at)).limit(10).all()
     recent_punches = []
     for r in recent_records:
+        res_date, res_ci, res_co = resolve_display_attendance_times(r)
         recent_punches.append({
             "id": r.id,
             "employee_id": r.employee_id,
@@ -2328,13 +2436,13 @@ def get_dashboard_stats(
             "code": r.employee.employee_id,
             "department": r.employee.department,
             "photo_url": r.employee.photo_url,
-            "date": r.attendance_date,
-            "check_in_time": r.check_in_time,
-            "check_out_time": r.check_out_time,
+            "date": res_date,
+            "check_in_time": res_ci,
+            "check_out_time": res_co,
             "status": r.attendance_status,
             "late_minutes": r.late_minutes,
             "working_hours": r.working_hours,
-            "action": "Check-Out" if r.check_out_time else "Check-In"
+            "action": "Check-Out" if res_co else "Check-In"
         })
 
     return DashboardStats(
@@ -2362,8 +2470,9 @@ def get_late_arrivals(
 ):
     """Fetches all late arrival records with search and filter capabilities."""
     target_date = date or get_local_now().strftime("%Y-%m-%d")
+    prev_target_date = _prev_date_str(target_date)
     query = db.query(Attendance).join(Employee).filter(
-        Attendance.attendance_date == target_date,
+        Attendance.attendance_date.in_([prev_target_date, target_date]),
         (Attendance.late_minutes > 15) | (Attendance.attendance_status.ilike("%Late%"))
     )
     if department and department != "All":
@@ -2378,6 +2487,9 @@ def get_late_arrivals(
     
     result = []
     for r in records:
+        res_date, res_ci, res_co = resolve_display_attendance_times(r)
+        if res_date != target_date:
+            continue
         result.append({
             "id": r.id,
             "employee_id": r.employee_id,
@@ -2386,9 +2498,9 @@ def get_late_arrivals(
             "department": r.employee.department,
             "designation": r.employee.designation,
             "shift_start_time": r.employee.shift_start_time,
-            "attendance_date": r.attendance_date,
-            "check_in_time": r.check_in_time,
-            "check_out_time": r.check_out_time,
+            "attendance_date": res_date,
+            "check_in_time": res_ci,
+            "check_out_time": res_co,
             "late_minutes": r.late_minutes,
             "working_hours": r.working_hours,
             "attendance_status": r.attendance_status,
@@ -2406,9 +2518,16 @@ def get_absent_employees(
 ):
     """Fetches all active employees who have not checked in on the specified date."""
     target_date = date or get_local_now().strftime("%Y-%m-%d")
-    
-    # Subquery of present employee ids
-    present_ids = [row[0] for row in db.query(Attendance.employee_id).filter(Attendance.attendance_date == target_date).all()]
+    prev_target_date = _prev_date_str(target_date)
+
+    # Subquery of present employee ids after resolving IST display date
+    present_candidates = db.query(Attendance).filter(
+        Attendance.attendance_date.in_([prev_target_date, target_date])
+    ).all()
+    present_ids = [
+        r.employee_id for r in present_candidates
+        if resolve_display_attendance_times(r)[0] == target_date
+    ]
     
     query = db.query(Employee).filter(
         Employee.is_active == True,
@@ -2456,9 +2575,10 @@ def get_currently_working(
     """Fetches all staff currently on active shift (checked in without checkout)."""
     now_dt = get_local_now()
     target_date = date or now_dt.strftime("%Y-%m-%d")
-    
+    prev_target_date = _prev_date_str(target_date)
+
     query = db.query(Attendance).join(Employee).filter(
-        Attendance.attendance_date == target_date,
+        Attendance.attendance_date.in_([prev_target_date, target_date]),
         Attendance.check_in_time.isnot(None),
         Attendance.check_out_time.is_(None)
     )
@@ -2474,11 +2594,14 @@ def get_currently_working(
     
     result = []
     for r in records:
-        # Calculate active elapsed duration
+        res_date, res_ci, _ = resolve_display_attendance_times(r)
+        if res_date != target_date or not res_ci:
+            continue
+
+        # Calculate active elapsed duration using resolved IST date and check-in time
         try:
-            t_in = datetime.datetime.strptime(r.check_in_time, "%H:%M:%S")
-            now_t = datetime.datetime.strptime(now_dt.strftime("%H:%M:%S"), "%H:%M:%S")
-            elapsed_hrs = round(max(0.0, (now_t - t_in).total_seconds() / 3600.0), 2)
+            in_dt = _parse_attendance_datetime(res_date, res_ci)
+            elapsed_hrs = round(max(0.0, (now_dt - in_dt).total_seconds() / 3600.0), 2) if in_dt else 0.0
         except Exception:
             elapsed_hrs = 0.0
 
@@ -2491,13 +2614,14 @@ def get_currently_working(
             "designation": r.employee.designation,
             "shift_start_time": r.employee.shift_start_time,
             "shift_end_time": r.employee.shift_end_time,
-            "attendance_date": r.attendance_date,
-            "check_in_time": r.check_in_time,
+            "attendance_date": res_date,
+            "check_in_time": res_ci,
             "elapsed_hours": elapsed_hrs,
             "attendance_status": r.attendance_status,
             "photo_url": r.employee.photo_url,
             "notes": r.notes
         })
+    result.sort(key=lambda x: x["check_in_time"] or "")
     return result
 
 @app.get("/api/attendance/export", tags=["Attendance Records"])
@@ -2512,7 +2636,7 @@ def export_attendance_csv(
 ):
     query = db.query(Attendance).join(Employee)
     if start_date:
-        query = query.filter(Attendance.attendance_date >= start_date)
+        query = query.filter(Attendance.attendance_date >= _prev_date_str(start_date))
     if end_date:
         query = query.filter(Attendance.attendance_date <= end_date)
     if department and department != "All":
@@ -2528,6 +2652,17 @@ def export_attendance_csv(
 
     records = query.order_by(desc(Attendance.attendance_date), desc(Attendance.check_in_time)).all()
 
+    resolved_rows = []
+    for r in records:
+        res_date, res_ci, res_co = resolve_display_attendance_times(r)
+        if start_date and res_date < start_date:
+            continue
+        if end_date and res_date > end_date:
+            continue
+        resolved_rows.append((r, res_date, res_ci, res_co))
+
+    resolved_rows.sort(key=lambda item: (item[1], item[2] or ""), reverse=True)
+
     output = io.StringIO()
     writer = csv.writer(output)
     writer.writerow([
@@ -2535,15 +2670,15 @@ def export_attendance_csv(
         "Attendance Date", "Check-In Time", "Check-Out Time", "Status", "Late Minutes", "Working Hours", "Method"
     ])
 
-    for r in records:
+    for r, res_date, res_ci, res_co in resolved_rows:
         writer.writerow([
             r.id,
             r.employee.employee_id,
             r.employee.name,
             r.employee.department,
-            r.attendance_date,
-            format_time_12h(r.check_in_time) if r.check_in_time else "N/A",
-            format_time_12h(r.check_out_time) if r.check_out_time else "N/A",
+            res_date,
+            format_time_12h(res_ci) if res_ci else "N/A",
+            format_time_12h(res_co) if res_co else "N/A",
             r.attendance_status,
             r.late_minutes,
             f"{r.working_hours:.2f}" if r.working_hours else "0.00",
